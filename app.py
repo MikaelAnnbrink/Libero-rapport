@@ -70,7 +70,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS results (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             upload_id INTEGER,
-            customer_name TEXT,
+            delivery_country TEXT,
             product_name TEXT,
             quantity INTEGER,
             amount INTEGER,
@@ -107,14 +107,14 @@ def read_excel(file):
 
 
 def calculate(df, products, freights):
-    required = ["OrderLineProductName", "QuantityOrdered", "RowTotal", "UserName"]
+    required = ["OrderLineProductName", "QuantityOrdered", "RowTotal", "DeliveryCountry"]
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError("Saknade kolumner: " + ", ".join(missing))
 
     df = df.copy()
     df["OrderLineProductName"] = df["OrderLineProductName"].astype(str).str.strip()
-    df["UserName"] = df["UserName"].astype(str).str.strip()
+    df["DeliveryCountry"] = df["DeliveryCountry"].astype(str).str.strip()
     df["QuantityOrdered"] = pd.to_numeric(df["QuantityOrdered"], errors="coerce").fillna(0)
     df["RowTotal"] = pd.to_numeric(df["RowTotal"], errors="coerce").fillna(0)
 
@@ -126,22 +126,22 @@ def calculate(df, products, freights):
     product_mask = df["_normalized_name"].isin(normalized_products.keys())
     unknown = sorted(set(df.loc[~freight_mask & ~product_mask, "OrderLineProductName"]))
 
-    customers = sorted(df["UserName"].dropna().unique())
-    customer_results = {}
+    countries = sorted(df["DeliveryCountry"].dropna().unique())
+    country_results = {}
 
-    for customer in customers:
-        customer_df = df[df["UserName"] == customer]
+    for country in countries:
+        country_df = df[df["DeliveryCountry"] == country]
         rows = []
 
         for product in products:
-            sub = customer_df[customer_df["_normalized_name"] == normalize(product)]
+            sub = country_df[country_df["_normalized_name"] == normalize(product)]
             rows.append({
                 "Produktnamn": product,
                 "Antal produkter": int(sub["QuantityOrdered"].sum()),
                 "Summa RowTotal (SEK)": int(round(sub["RowTotal"].sum())),
             })
 
-        freight = customer_df[freight_mask]
+        freight = country_df[freight_mask]
         rows.append({
             "Produktnamn": "Frakter",
             "Antal produkter": int(freight["QuantityOrdered"].sum()),
@@ -149,22 +149,34 @@ def calculate(df, products, freights):
         })
 
         result = pd.DataFrame(rows)
-        customer_results[customer] = result
+        country_results[country] = result
+
+    country_totals = []
+    for country in countries:
+        country_df = df[df["DeliveryCountry"] == country]
+        country_totals.append({
+            "Leveransland": country,
+            "Antal produkter": int(country_df["QuantityOrdered"].sum()),
+            "Summa RowTotal (SEK)": int(round(country_df["RowTotal"].sum())),
+        })
+
+    country_totals = pd.DataFrame(country_totals)
 
     totals = {
         "quantity": int(df["QuantityOrdered"].sum()),
         "amount": int(round(df["RowTotal"].sum())),
     }
-    return customer_results, unknown, totals, customers
+
+    return country_results, unknown, totals, countries, country_totals
 
 
-def save_result(file_name, user_name, customer_results):
+def save_result(file_name, user_name, country_results):
     con = sqlite3.connect(DB_PATH)
     cur = con.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    total_quantity = sum(int(r["Antal produkter"].sum()) for r in customer_results.values())
-    total_amount = sum(int(r["Summa RowTotal (SEK)"].sum()) for r in customer_results.values())
+    total_quantity = sum(int(r["Antal produkter"].sum()) for r in country_results.values())
+    total_amount = sum(int(r["Summa RowTotal (SEK)"].sum()) for r in country_results.values())
 
     cur.execute(
         "INSERT INTO uploads (uploaded_at, file_name, user_name, total_quantity, total_amount) VALUES (?, ?, ?, ?, ?)",
@@ -172,11 +184,11 @@ def save_result(file_name, user_name, customer_results):
     )
     upload_id = cur.lastrowid
 
-    for customer, result in customer_results.items():
+    for country, result in country_results.items():
         for _, row in result.iterrows():
             cur.execute(
-                "INSERT INTO results (upload_id, customer_name, product_name, quantity, amount) VALUES (?, ?, ?, ?, ?)",
-                (upload_id, customer, row["Produktnamn"], row["Antal produkter"], row["Summa RowTotal (SEK)"]),
+                "INSERT INTO results (upload_id, delivery_country, product_name, quantity, amount) VALUES (?, ?, ?, ?, ?)",
+                (upload_id, country, row["Produktnamn"], row["Antal produkter"], row["Summa RowTotal (SEK)"]),
             )
 
     con.commit()
@@ -192,7 +204,7 @@ if "BRING Libero FI" not in freights:
     save_list(FREIGHTS_PATH, freights)
 
 st.title("📊 Libero försäljningsrapport")
-st.caption("Ladda upp en Excel-fil för att räkna ihop antal produkter och försäljning per produkt och användare.")
+st.caption("Ladda upp en Excel-fil för att räkna ihop antal produkter och försäljning per produkt och leveransland.")
 
 with st.sidebar:
     st.header("Inloggning")
@@ -235,24 +247,31 @@ with tab1:
     if uploaded is not None:
         try:
             df = read_excel(uploaded)
-            customer_results, unknown, totals, customers = calculate(df, products, freights)
+            country_results, unknown, totals, countries, country_totals = calculate(df, products, freights)
 
             if unknown:
                 st.warning("Okända produktnamn hittades och ingår inte i någon rad: " + ", ".join(unknown))
 
-            if not customers:
-                st.warning("Inga användarnamn hittades i kolumnen UserName.")
+            if not countries:
+                st.warning("Inga leveransländer hittades i kolumnen DeliveryCountry.")
 
             c1, c2, c3 = st.columns(3)
-            c1.metric("Antal användare", len(customers))
+            c1.metric("Antal leveransländer", len(countries))
             c2.metric("Totalt antal produkter", f"{totals['quantity']:,}".replace(",", " "))
             c3.metric("Total försäljning", f"{totals['amount']:,} SEK".replace(",", " "))
 
-            st.subheader("Resultat per användare")
-            for customer in customers:
-                result = customer_results[customer]
+            st.subheader("Total per leveransland")
+            country_styled = country_totals.style.format({
+                "Antal produkter": "{:,}".format,
+                "Summa RowTotal (SEK)": "{:,}".format,
+            }).set_properties(**{"text-align": "right"})
+            st.dataframe(country_styled, use_container_width=True, hide_index=True)
+
+            st.subheader("Resultat per leveransland")
+            for country in countries:
+                result = country_results[country]
                 with st.container(border=True):
-                    st.markdown(f"### {customer}")
+                    st.markdown(f"### {country}")
                     styled = result.style.format({
                         "Antal produkter": "{:,}".format,
                         "Summa RowTotal (SEK)": "{:,}".format,
@@ -263,7 +282,7 @@ with tab1:
                 if not user_name.strip():
                     st.error("Skriv ditt namn i sidomenyn innan du sparar.")
                 else:
-                    save_result(uploaded.name, user_name.strip(), customer_results)
+                    save_result(uploaded.name, user_name.strip(), country_results)
                     st.success("Rapporten är sparad.")
         except Exception as e:
             st.error(f"Kunde inte läsa filen: {e}")
@@ -285,17 +304,17 @@ with tab2:
         selected_id = st.selectbox("Välj rapport att visa", uploads["id"].tolist(), format_func=lambda x: f"Rapport {x}")
         if selected_id:
             details = pd.read_sql_query(
-                "SELECT customer_name, product_name, quantity, amount FROM results WHERE upload_id = ? ORDER BY customer_name, product_name",
+                "SELECT delivery_country, product_name, quantity, amount FROM results WHERE upload_id = ? ORDER BY delivery_country, product_name",
                 con,
                 params=(selected_id,),
             )
-            details.columns = ["Användare", "Produktnamn", "Antal produkter", "Summa RowTotal (SEK)"]
+            details.columns = ["Leveransland", "Produktnamn", "Antal produkter", "Summa RowTotal (SEK)"]
             st.subheader(f"Rapport {selected_id}")
 
-            for customer in details["Användare"].unique():
-                customer_details = details[details["Användare"] == customer].drop(columns=["Användare"])
+            for country in details["Leveransland"].unique():
+                country_details = details[details["Leveransland"] == country].drop(columns=["Leveransland"])
                 with st.container(border=True):
-                    st.markdown(f"### {customer}")
-                    st.dataframe(customer_details, use_container_width=True, hide_index=True)
+                    st.markdown(f"### {country}")
+                    st.dataframe(country_details, use_container_width=True, hide_index=True)
 
     con.close()    
