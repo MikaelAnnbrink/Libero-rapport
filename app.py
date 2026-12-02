@@ -149,18 +149,11 @@ def calculate(df, products, freights):
 
     countries = sorted(df["DeliveryCountrySwedish"].dropna().unique())
     country_results = {}
+    sorted_products = sorted(products, key=lambda x: x.casefold())
 
     for country in countries:
         country_df = df[df["DeliveryCountrySwedish"] == country]
         rows = []
-
-        for product in products:
-            sub = country_df[country_df["_normalized_name"] == normalize(product)]
-            rows.append({
-                "Produktnamn": product,
-                "Antal produkter": int(sub["QuantityOrdered"].sum()),
-                "Summa RowTotal (SEK)": int(round(sub["RowTotal"].sum())),
-            })
 
         freight = country_df[freight_mask]
         rows.append({
@@ -168,6 +161,14 @@ def calculate(df, products, freights):
             "Antal produkter": int(freight["QuantityOrdered"].sum()),
             "Summa RowTotal (SEK)": int(round(freight["RowTotal"].sum())),
         })
+
+        for product in sorted_products:
+            sub = country_df[country_df["_normalized_name"] == normalize(product)]
+            rows.append({
+                "Produktnamn": product,
+                "Antal produkter": int(sub["QuantityOrdered"].sum()),
+                "Summa RowTotal (SEK)": int(round(sub["RowTotal"].sum())),
+            })
 
         rows.append({
             "Produktnamn": "TOTAL",
