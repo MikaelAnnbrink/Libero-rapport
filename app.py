@@ -1,10 +1,11 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import sqlite3
 import json
 import os
+import html
 from datetime import datetime
-from streamlit_js_eval import streamlit_js_eval
 
 DB_PATH = "libero_data.db"
 PRODUCTS_PATH = "products.json"
@@ -54,10 +55,8 @@ st.markdown(f"""
     .stButton > button {{
         background-color: {PURPLE};
         color: white;
-        border-radius: 8px;
+        border-radius: 10px;
         border: none;
-        padding: 0.15rem 0.55rem;
-        font-size: 0.78rem;
     }}
     .stButton > button:hover {{
         background-color: #521ccf;
@@ -129,26 +128,77 @@ def read_excel(file):
     return pd.read_excel(file)
 
 
-def copy_to_clipboard(value, key):
-    clicked = st.button("Kopiera", key=key)
-    if clicked:
-        result = streamlit_js_eval(
-            js_expressions=f"navigator.clipboard.writeText('{value}')",
-            key=f"clipboard_{key}",
-        )
-        if result is None:
-            st.toast("Kopierat till urklipp.", icon="✅")
-        else:
-            st.toast("Kopierat till urklipp.", icon="✅")
-    return clicked
-
-
-def format_number(value):
+def fmt(value):
     return f"{int(value):,}".replace(",", " ")
 
 
-def read_excel(file):
-    return pd.read_excel(file)
+COPY_ICON = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" '
+    'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="9" y="9" width="12" height="12" rx="2"></rect>'
+    '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>'
+)
+
+
+def render_table(df, first_col):
+    rows_html = ""
+    for _, row in df.iterrows():
+        name = html.escape(str(row[first_col]))
+        qty = int(row["Antal produkter"])
+        amt = int(row["Summa RowTotal (SEK)"])
+        bold = " style='font-weight:700;background:#f3eeff;'" if name == "TOTAL" else ""
+        rows_html += (
+            f"<tr{bold}><td>{name}</td>"
+            f"<td class='num'><span>{fmt(qty)}</span>"
+            f"<button class='cp' data-v='{qty}' title='Kopiera'>{COPY_ICON}</button></td>"
+            f"<td class='num'><span>{fmt(amt)}</span>"
+            f"<button class='cp' data-v='{amt}' title='Kopiera'>{COPY_ICON}</button></td></tr>"
+        )
+
+    page = f"""
+    <style>
+      body {{ margin:0; font-family: "Source Sans Pro", sans-serif; }}
+      table {{ width:100%; border-collapse:separate; border-spacing:0; border:1px solid #e5dcff;
+               border-radius:12px; overflow:hidden; background:white; }}
+      th {{ background:#f3eeff; color:{PURPLE}; text-align:left; padding:8px 12px; font-size:14px; }}
+      th.num {{ text-align:right; }}
+      td {{ padding:7px 12px; border-top:1px solid #efe9ff; font-size:14px; color:#262730; }}
+      td.num {{ text-align:right; white-space:nowrap; }}
+      .cp {{ border:none; background:transparent; color:#9a8bd0; cursor:pointer; margin-left:6px;
+             padding:2px; vertical-align:middle; line-height:0; border-radius:4px; }}
+      .cp:hover {{ color:{PURPLE}; background:#f3eeff; }}
+      .cp.done {{ color:#1a9c4b; }}
+    </style>
+    <table>
+      <thead><tr><th>{html.escape(first_col)}</th><th class='num'>Antal produkter</th>
+      <th class='num'>Summa RowTotal (SEK)</th></tr></thead>
+      <tbody>{rows_html}</tbody>
+    </table>
+    <script>
+      document.querySelectorAll('.cp').forEach(function(btn) {{
+        btn.addEventListener('click', function() {{
+          var v = btn.getAttribute('data-v');
+          function ok() {{
+            btn.classList.add('done');
+            setTimeout(function() {{ btn.classList.remove('done'); }}, 900);
+          }}
+          function fallback() {{
+            var t = document.createElement('textarea');
+            t.value = v; document.body.appendChild(t); t.select();
+            try {{ document.execCommand('copy'); ok(); }} catch (e) {{}}
+            document.body.removeChild(t);
+          }}
+          if (navigator.clipboard && window.isSecureContext) {{
+            navigator.clipboard.writeText(v).then(ok).catch(fallback);
+          }} else {{
+            fallback();
+          }}
+        }});
+      }});
+    </script>
+    """
+    height = 46 + 37 * len(df) + 8
+    components.html(page, height=height, scrolling=False)
 
 
 def calculate(df, products, freights):
@@ -311,39 +361,17 @@ with tab1:
 
             c1, c2, c3 = st.columns(3)
             c1.metric("Antal leveransländer", len(countries))
-            c2.metric("Totalt antal produkter", format_number(totals["quantity"]))
-            c3.metric("Total försäljning", f"{format_number(totals['amount'])} SEK")
+            c2.metric("Totalt antal produkter", fmt(totals["quantity"]))
+            c3.metric("Total försäljning", f"{fmt(totals['amount'])} SEK")
 
             st.subheader("Total per leveransland")
-            for _, row in country_totals.iterrows():
-                country = row["Leveransland"]
-                quantity = int(row["Antal produkter"])
-                amount = int(row["Summa RowTotal (SEK)"])
-
-                col_country, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
-                col_country.write(f"**{country}**")
-                col_qty.write(format_number(quantity))
-                col_amount.write(format_number(amount))
-                copy_to_clipboard(str(quantity), f"country_qty_{country}")
-                copy_to_clipboard(str(amount), f"country_amount_{country}")
+            render_table(country_totals, "Leveransland")
 
             st.subheader("Resultat per leveransland")
             for country in countries:
-                result = country_results[country]
                 with st.container(border=True):
                     st.markdown(f"### {country}")
-
-                    for _, row in result.iterrows():
-                        product = row["Produktnamn"]
-                        quantity = int(row["Antal produkter"])
-                        amount = int(row["Summa RowTotal (SEK)"])
-
-                        col_product, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
-                        col_product.write(f"**{product}**")
-                        col_qty.write(format_number(quantity))
-                        col_amount.write(format_number(amount))
-                        copy_to_clipboard(str(quantity), f"{country}_qty_{product}")
-                        copy_to_clipboard(str(amount), f"{country}_amount_{product}")
+                    render_table(country_results[country], "Produktnamn")
 
             if st.button("Spara rapporten"):
                 if not user_name.strip():
@@ -380,6 +408,11 @@ with tab2:
 
             for country in details["Leveransland"].unique():
                 country_details = details[details["Leveransland"] == country].drop(columns=["Leveransland"])
+                freight_rows = country_details[country_details["Produktnamn"] == "Frakter"]
+                other_rows = country_details[country_details["Produktnamn"] != "Frakter"].sort_values(
+                    "Produktnamn", key=lambda s: s.str.casefold()
+                )
+                country_details = pd.concat([freight_rows, other_rows], ignore_index=True)
                 total_row = pd.DataFrame([{
                     "Produktnamn": "TOTAL",
                     "Antal produkter": int(country_details["Antal produkter"].sum()),
@@ -389,16 +422,6 @@ with tab2:
 
                 with st.container(border=True):
                     st.markdown(f"### {country}")
-                    for _, row in country_details.iterrows():
-                        product = row["Produktnamn"]
-                        quantity = int(row["Antal produkter"])
-                        amount = int(row["Summa RowTotal (SEK)"])
-
-                        col_product, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
-                        col_product.write(f"**{product}**")
-                        col_qty.write(format_number(quantity))
-                        col_amount.write(format_number(amount))
-                        copy_to_clipboard(str(quantity), f"saved_{selected_id}_{country}_qty_{product}")
-                        copy_to_clipboard(str(amount), f"saved_{selected_id}_{country}_amount_{product}")
+                    render_table(country_details, "Produktnamn")
 
     con.close()    
