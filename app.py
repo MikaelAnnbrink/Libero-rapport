@@ -27,6 +27,21 @@ DEFAULT_FREIGHTS = [
     "Varubrev NO Libero",
 ]
 
+COUNTRY_MAP = {
+    "sweden": "Sverige",
+    "sverige": "Sverige",
+    "se": "Sverige",
+    "finland": "Finland",
+    "suomi": "Finland",
+    "fi": "Finland",
+    "norway": "Norge",
+    "norge": "Norge",
+    "no": "Norge",
+    "denmark": "Danmark",
+    "danmark": "Danmark",
+    "dk": "Danmark",
+}
+
 PURPLE = "#6626FF"
 
 st.set_page_config(page_title="Libero försäljningsrapport", page_icon="📊", layout="wide")
@@ -102,6 +117,11 @@ def normalize(value):
     return str(value).strip().casefold()
 
 
+def get_swedish_country(value):
+    key = normalize(value)
+    return COUNTRY_MAP.get(key, str(value).strip())
+
+
 def read_excel(file):
     return pd.read_excel(file)
 
@@ -115,6 +135,7 @@ def calculate(df, products, freights):
     df = df.copy()
     df["OrderLineProductName"] = df["OrderLineProductName"].astype(str).str.strip()
     df["DeliveryCountry"] = df["DeliveryCountry"].astype(str).str.strip()
+    df["DeliveryCountrySwedish"] = df["DeliveryCountry"].map(get_swedish_country)
     df["QuantityOrdered"] = pd.to_numeric(df["QuantityOrdered"], errors="coerce").fillna(0)
     df["RowTotal"] = pd.to_numeric(df["RowTotal"], errors="coerce").fillna(0)
 
@@ -126,11 +147,11 @@ def calculate(df, products, freights):
     product_mask = df["_normalized_name"].isin(normalized_products.keys())
     unknown = sorted(set(df.loc[~freight_mask & ~product_mask, "OrderLineProductName"]))
 
-    countries = sorted(df["DeliveryCountry"].dropna().unique())
+    countries = sorted(df["DeliveryCountrySwedish"].dropna().unique())
     country_results = {}
 
     for country in countries:
-        country_df = df[df["DeliveryCountry"] == country]
+        country_df = df[df["DeliveryCountrySwedish"] == country]
         rows = []
 
         for product in products:
@@ -148,12 +169,18 @@ def calculate(df, products, freights):
             "Summa RowTotal (SEK)": int(round(freight["RowTotal"].sum())),
         })
 
+        rows.append({
+            "Produktnamn": "TOTAL",
+            "Antal produkter": int(country_df["QuantityOrdered"].sum()),
+            "Summa RowTotal (SEK)": int(round(country_df["RowTotal"].sum())),
+        })
+
         result = pd.DataFrame(rows)
         country_results[country] = result
 
     country_totals = []
     for country in countries:
-        country_df = df[df["DeliveryCountry"] == country]
+        country_df = df[df["DeliveryCountrySwedish"] == country]
         country_totals.append({
             "Leveransland": country,
             "Antal produkter": int(country_df["QuantityOrdered"].sum()),
@@ -175,8 +202,8 @@ def save_result(file_name, user_name, country_results):
     cur = con.cursor()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    total_quantity = sum(int(r["Antal produkter"].sum()) for r in country_results.values())
-    total_amount = sum(int(r["Summa RowTotal (SEK)"].sum()) for r in country_results.values())
+    total_quantity = sum(int(r.loc[r["Produktnamn"] == "TOTAL", "Antal produkter"].sum()) for r in country_results.values())
+    total_amount = sum(int(r.loc[r["Produktnamn"] == "TOTAL", "Summa RowTotal (SEK)"].sum()) for r in country_results.values())
 
     cur.execute(
         "INSERT INTO uploads (uploaded_at, file_name, user_name, total_quantity, total_amount) VALUES (?, ?, ?, ?, ?)",
@@ -186,6 +213,8 @@ def save_result(file_name, user_name, country_results):
 
     for country, result in country_results.items():
         for _, row in result.iterrows():
+            if row["Produktnamn"] == "TOTAL":
+                continue
             cur.execute(
                 "INSERT INTO results (upload_id, delivery_country, product_name, quantity, amount) VALUES (?, ?, ?, ?, ?)",
                 (upload_id, country, row["Produktnamn"], row["Antal produkter"], row["Summa RowTotal (SEK)"]),
@@ -313,6 +342,13 @@ with tab2:
 
             for country in details["Leveransland"].unique():
                 country_details = details[details["Leveransland"] == country].drop(columns=["Leveransland"])
+                total_row = pd.DataFrame([{
+                    "Produktnamn": "TOTAL",
+                    "Antal produkter": int(country_details["Antal produkter"].sum()),
+                    "Summa RowTotal (SEK)": int(country_details["Summa RowTotal (SEK)"].sum()),
+                }])
+                country_details = pd.concat([country_details, total_row], ignore_index=True)
+
                 with st.container(border=True):
                     st.markdown(f"### {country}")
                     st.dataframe(country_details, use_container_width=True, hide_index=True)
