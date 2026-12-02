@@ -19,6 +19,7 @@ DEFAULT_PRODUCTS = [
 
 DEFAULT_FREIGHTS = [
     "BRING Libero DK",
+    "BRING Libero FI",
     "Libero Brev FI,NO,DK",
     "Libero Brev SE",
     "Mypack Libero",
@@ -81,14 +82,23 @@ def init_db():
 
 def load_list(path, default):
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                values = json.load(f)
+            if isinstance(values, list):
+                return values
+        except Exception:
+            pass
     return default.copy()
 
 
 def save_list(path, values):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(values, f, ensure_ascii=False, indent=2)
+
+
+def normalize(value):
+    return str(value).strip().casefold()
 
 
 def read_excel(file):
@@ -106,16 +116,18 @@ def calculate(df, products, freights):
     df["QuantityOrdered"] = pd.to_numeric(df["QuantityOrdered"], errors="coerce").fillna(0)
     df["RowTotal"] = pd.to_numeric(df["RowTotal"], errors="coerce").fillna(0)
 
-    product_set = set(products)
-    freight_set = set(freights)
+    normalized_products = {normalize(p): p for p in products}
+    normalized_freights = {normalize(f): f for f in freights}
 
-    freight_mask = df["OrderLineProductName"].isin(freight_set)
-    known_mask = df["OrderLineProductName"].isin(product_set)
-    unknown = sorted(set(df.loc[~freight_mask & ~known_mask, "OrderLineProductName"]))
+    df["_normalized_name"] = df["OrderLineProductName"].map(normalize)
+
+    freight_mask = df["_normalized_name"].isin(normalized_freights.keys())
+    product_mask = df["_normalized_name"].isin(normalized_products.keys())
+    unknown = sorted(set(df.loc[~freight_mask & ~product_mask, "OrderLineProductName"]))
 
     rows = []
     for product in products:
-        sub = df[df["OrderLineProductName"] == product]
+        sub = df[df["_normalized_name"] == normalize(product)]
         rows.append({
             "Produktnamn": product,
             "Antal produkter": int(sub["QuantityOrdered"].sum()),
@@ -159,6 +171,11 @@ init_db()
 products = load_list(PRODUCTS_PATH, DEFAULT_PRODUCTS)
 freights = load_list(FREIGHTS_PATH, DEFAULT_FREIGHTS)
 
+# Ser till att BRING Libero FI alltid finns med, även om freights.json redan finns.
+if "BRING Libero FI" not in freights:
+    freights.append("BRING Libero FI")
+    save_list(FREIGHTS_PATH, freights)
+
 st.title("📊 Libero försäljningsrapport")
 st.caption("Ladda upp en Excel-fil för att räkna ihop antal produkter och försäljning per produkt.")
 
@@ -182,7 +199,7 @@ with st.sidebar:
 
     st.divider()
     st.header("Fraktsätt")
-    st.caption("Alla namn här räknas ihop till Frakter.")
+    st.caption("Alla namn här räknas ihop till Frakter. Skriv namnet exakt som i Excel-filen.")
     freight_editor = st.data_editor(
         pd.DataFrame({"Fraktnamn": freights}),
         num_rows="dynamic",
@@ -192,7 +209,7 @@ with st.sidebar:
     if st.button("Spara fraktsätt"):
         new_freights = [p.strip() for p in freight_editor["Fraktnamn"].dropna().tolist() if p.strip()]
         save_list(FREIGHTS_PATH, new_freights)
-        st.success("Fraktlistan är sparad.")
+        st.success("Fraktlistan är sparad. Ladda upp Excel-filen igen för att se den uppdaterade beräkningen.")
         st.rerun()
 
 tab1, tab2 = st.tabs(["Ny rapport", "Sparade rapporter"])
