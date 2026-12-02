@@ -1,14 +1,13 @@
-
 import streamlit as st
 import pandas as pd
 import sqlite3
 import json
 import os
 from datetime import datetime
-from io import BytesIO
 
 DB_PATH = "libero_data.db"
-CONFIG_PATH = "products.json"
+PRODUCTS_PATH = "products.json"
+FREIGHTS_PATH = "freights.json"
 
 DEFAULT_PRODUCTS = [
     "50x70 Poster",
@@ -18,7 +17,7 @@ DEFAULT_PRODUCTS = [
     "Steel Magnets",
 ]
 
-FREIGHT_NAMES = [
+DEFAULT_FREIGHTS = [
     "BRING Libero DK",
     "Libero Brev FI,NO,DK",
     "Libero Brev SE",
@@ -27,7 +26,7 @@ FREIGHT_NAMES = [
     "Varubrev NO Libero",
 ]
 
-PURPLE = "#6626FF"  # Libero Cyan-motsvarighet i RGB: 60M / 85C / 0Y / 0K
+PURPLE = "#6626FF"
 
 st.set_page_config(page_title="Libero försäljningsrapport", page_icon="📊", layout="wide")
 
@@ -80,23 +79,23 @@ def init_db():
     con.close()
 
 
-def load_products():
-    if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+def load_list(path, default):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    return DEFAULT_PRODUCTS.copy()
+    return default.copy()
 
 
-def save_products(products):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(products, f, ensure_ascii=False, indent=2)
+def save_list(path, values):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(values, f, ensure_ascii=False, indent=2)
 
 
 def read_excel(file):
     return pd.read_excel(file)
 
 
-def calculate(df, products):
+def calculate(df, products, freights):
     required = ["OrderLineProductName", "QuantityOrdered", "RowTotal"]
     missing = [c for c in required if c not in df.columns]
     if missing:
@@ -108,7 +107,9 @@ def calculate(df, products):
     df["RowTotal"] = pd.to_numeric(df["RowTotal"], errors="coerce").fillna(0)
 
     product_set = set(products)
-    freight_mask = df["OrderLineProductName"].isin(FREIGHT_NAMES)
+    freight_set = set(freights)
+
+    freight_mask = df["OrderLineProductName"].isin(freight_set)
     known_mask = df["OrderLineProductName"].isin(product_set)
     unknown = sorted(set(df.loc[~freight_mask & ~known_mask, "OrderLineProductName"]))
 
@@ -152,11 +153,11 @@ def save_result(file_name, user_name, result, totals):
         )
     con.commit()
     con.close()
-    return upload_id
 
 
 init_db()
-products = load_products()
+products = load_list(PRODUCTS_PATH, DEFAULT_PRODUCTS)
+freights = load_list(FREIGHTS_PATH, DEFAULT_FREIGHTS)
 
 st.title("📊 Libero försäljningsrapport")
 st.caption("Ladda upp en Excel-fil för att räkna ihop antal produkter och försäljning per produkt.")
@@ -164,19 +165,34 @@ st.caption("Ladda upp en Excel-fil för att räkna ihop antal produkter och för
 with st.sidebar:
     st.header("Inloggning")
     user_name = st.text_input("Ditt namn", value="")
+
     st.divider()
     st.header("Produkter")
-    st.caption("Här kan du lägga till eller ta bort produkter för framtida filer.")
-    edited = st.data_editor(
+    product_editor = st.data_editor(
         pd.DataFrame({"Produktnamn": products}),
         num_rows="dynamic",
         use_container_width=True,
         key="product_editor",
     )
     if st.button("Spara produktlista"):
-        new_products = [p.strip() for p in edited["Produktnamn"].dropna().tolist() if p.strip()]
-        save_products(new_products)
+        new_products = [p.strip() for p in product_editor["Produktnamn"].dropna().tolist() if p.strip()]
+        save_list(PRODUCTS_PATH, new_products)
         st.success("Produktlistan är sparad.")
+        st.rerun()
+
+    st.divider()
+    st.header("Fraktsätt")
+    st.caption("Alla namn här räknas ihop till Frakter.")
+    freight_editor = st.data_editor(
+        pd.DataFrame({"Fraktnamn": freights}),
+        num_rows="dynamic",
+        use_container_width=True,
+        key="freight_editor",
+    )
+    if st.button("Spara fraktsätt"):
+        new_freights = [p.strip() for p in freight_editor["Fraktnamn"].dropna().tolist() if p.strip()]
+        save_list(FREIGHTS_PATH, new_freights)
+        st.success("Fraktlistan är sparad.")
         st.rerun()
 
 tab1, tab2 = st.tabs(["Ny rapport", "Sparade rapporter"])
@@ -187,7 +203,7 @@ with tab1:
     if uploaded is not None:
         try:
             df = read_excel(uploaded)
-            result, unknown, totals = calculate(df, products)
+            result, unknown, totals = calculate(df, products, freights)
 
             if unknown:
                 st.warning("Okända produktnamn hittades och ingår inte i någon rad: " + ", ".join(unknown))
