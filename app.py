@@ -4,6 +4,7 @@ import sqlite3
 import json
 import os
 from datetime import datetime
+from streamlit_js_eval import streamlit_js_eval
 
 DB_PATH = "libero_data.db"
 PRODUCTS_PATH = "products.json"
@@ -53,8 +54,10 @@ st.markdown(f"""
     .stButton > button {{
         background-color: {PURPLE};
         color: white;
-        border-radius: 10px;
+        border-radius: 8px;
         border: none;
+        padding: 0.15rem 0.55rem;
+        font-size: 0.78rem;
     }}
     .stButton > button:hover {{
         background-color: #521ccf;
@@ -126,6 +129,28 @@ def read_excel(file):
     return pd.read_excel(file)
 
 
+def copy_to_clipboard(value, key):
+    clicked = st.button("Kopiera", key=key)
+    if clicked:
+        result = streamlit_js_eval(
+            js_expressions=f"navigator.clipboard.writeText('{value}')",
+            key=f"clipboard_{key}",
+        )
+        if result is None:
+            st.toast("Kopierat till urklipp.", icon="✅")
+        else:
+            st.toast("Kopierat till urklipp.", icon="✅")
+    return clicked
+
+
+def format_number(value):
+    return f"{int(value):,}".replace(",", " ")
+
+
+def read_excel(file):
+    return pd.read_excel(file)
+
+
 def calculate(df, products, freights):
     required = ["OrderLineProductName", "QuantityOrdered", "RowTotal", "DeliveryCountry"]
     missing = [c for c in required if c not in df.columns]
@@ -176,8 +201,7 @@ def calculate(df, products, freights):
             "Summa RowTotal (SEK)": int(round(country_df["RowTotal"].sum())),
         })
 
-        result = pd.DataFrame(rows)
-        country_results[country] = result
+        country_results[country] = pd.DataFrame(rows)
 
     country_totals = []
     for country in countries:
@@ -287,26 +311,39 @@ with tab1:
 
             c1, c2, c3 = st.columns(3)
             c1.metric("Antal leveransländer", len(countries))
-            c2.metric("Totalt antal produkter", f"{totals['quantity']:,}".replace(",", " "))
-            c3.metric("Total försäljning", f"{totals['amount']:,} SEK".replace(",", " "))
+            c2.metric("Totalt antal produkter", format_number(totals["quantity"]))
+            c3.metric("Total försäljning", f"{format_number(totals['amount'])} SEK")
 
             st.subheader("Total per leveransland")
-            country_styled = country_totals.style.format({
-                "Antal produkter": "{:,}".format,
-                "Summa RowTotal (SEK)": "{:,}".format,
-            }).set_properties(**{"text-align": "right"})
-            st.dataframe(country_styled, use_container_width=True, hide_index=True)
+            for _, row in country_totals.iterrows():
+                country = row["Leveransland"]
+                quantity = int(row["Antal produkter"])
+                amount = int(row["Summa RowTotal (SEK)"])
+
+                col_country, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
+                col_country.write(f"**{country}**")
+                col_qty.write(format_number(quantity))
+                col_amount.write(format_number(amount))
+                copy_to_clipboard(str(quantity), f"country_qty_{country}")
+                copy_to_clipboard(str(amount), f"country_amount_{country}")
 
             st.subheader("Resultat per leveransland")
             for country in countries:
                 result = country_results[country]
                 with st.container(border=True):
                     st.markdown(f"### {country}")
-                    styled = result.style.format({
-                        "Antal produkter": "{:,}".format,
-                        "Summa RowTotal (SEK)": "{:,}".format,
-                    }).set_properties(**{"text-align": "right"})
-                    st.dataframe(styled, use_container_width=True, hide_index=True)
+
+                    for _, row in result.iterrows():
+                        product = row["Produktnamn"]
+                        quantity = int(row["Antal produkter"])
+                        amount = int(row["Summa RowTotal (SEK)"])
+
+                        col_product, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
+                        col_product.write(f"**{product}**")
+                        col_qty.write(format_number(quantity))
+                        col_amount.write(format_number(amount))
+                        copy_to_clipboard(str(quantity), f"{country}_qty_{product}")
+                        copy_to_clipboard(str(amount), f"{country}_amount_{product}")
 
             if st.button("Spara rapporten"):
                 if not user_name.strip():
@@ -352,6 +389,16 @@ with tab2:
 
                 with st.container(border=True):
                     st.markdown(f"### {country}")
-                    st.dataframe(country_details, use_container_width=True, hide_index=True)
+                    for _, row in country_details.iterrows():
+                        product = row["Produktnamn"]
+                        quantity = int(row["Antal produkter"])
+                        amount = int(row["Summa RowTotal (SEK)"])
+
+                        col_product, col_qty, col_amount, col_copy_qty, col_copy_amount = st.columns([3, 2, 2, 1, 1])
+                        col_product.write(f"**{product}**")
+                        col_qty.write(format_number(quantity))
+                        col_amount.write(format_number(amount))
+                        copy_to_clipboard(str(quantity), f"saved_{selected_id}_{country}_qty_{product}")
+                        copy_to_clipboard(str(amount), f"saved_{selected_id}_{country}_amount_{product}")
 
     con.close()    
